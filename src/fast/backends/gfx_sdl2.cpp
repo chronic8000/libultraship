@@ -1,6 +1,9 @@
 #if defined(ENABLE_OPENGL) || defined(__APPLE__)
 
 #include <stdio.h>
+#include <algorithm>
+#include <string>
+#include <vector>
 
 #include "fast/Fast3dWindow.h"
 
@@ -737,6 +740,77 @@ void GfxWindowBackendSDL2::SyncFramerateWithTime() const {
     previous_time = t;
 }
 
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__SWITCH__)
+// Diagnostics: MK64_SNAP_WINDOW="120,300:/path/prefix" saves the finished window (game plus menus) as BMP files at
+// those buffer swaps. Lets an unattended test see the ImGui lobby and overlay, which the game's own framebuffer lacks.
+static void SnapWindowIfAsked(SDL_Window* wnd) {
+    static int sSwap = 0;
+    static std::vector<int> sAt;
+    static std::string sPrefix;
+    static bool sParsed = false;
+    if (!sParsed) {
+        sParsed = true;
+        if (const char* spec = getenv("MK64_SNAP_WINDOW")) {
+            std::string s(spec);
+            size_t colon = s.find(':');
+            if (colon != std::string::npos) {
+                sPrefix = s.substr(colon + 1);
+                std::string list = s.substr(0, colon);
+                size_t pos = 0;
+                while (pos < list.size()) {
+                    size_t comma = list.find(',', pos);
+                    sAt.push_back(atoi(list.substr(pos, comma - pos).c_str()));
+                    pos = comma == std::string::npos ? list.size() : comma + 1;
+                }
+            }
+        }
+    }
+    sSwap++;
+    if (sAt.empty() || std::find(sAt.begin(), sAt.end(), sSwap) == sAt.end()) {
+        return;
+    }
+    int w = 0, h = 0;
+    SDL_GL_GetDrawableSize(wnd, &w, &h);
+    int stride = (w * 3 + 3) & ~3;
+    std::vector<uint8_t> rgba((size_t) w * h * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data()); // bottom row first, as BMP wants
+    std::vector<uint8_t> pixels((size_t) stride * h);
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const uint8_t* src = &rgba[((size_t) y * w + x) * 4];
+            uint8_t* dst = &pixels[(size_t) y * stride + x * 3];
+            dst[0] = src[2];
+            dst[1] = src[1];
+            dst[2] = src[0];
+        }
+    }
+    std::string path = sPrefix + "-" + std::to_string(sSwap) + ".bmp";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f == nullptr) {
+        return;
+    }
+    uint8_t hdr[54] = { 'B', 'M' };
+    auto put32 = [&](int at, uint32_t v) {
+        for (int i = 0; i < 4; i++) {
+            hdr[at + i] = (uint8_t) (v >> (8 * i));
+        }
+    };
+    put32(2, 54 + (uint32_t) pixels.size());
+    put32(10, 54);
+    put32(14, 40);
+    put32(18, (uint32_t) w);
+    put32(22, (uint32_t) h);
+    hdr[26] = 1;
+    hdr[28] = 24;
+    put32(34, (uint32_t) pixels.size());
+    fwrite(hdr, 1, sizeof(hdr), f);
+    fwrite(pixels.data(), 1, pixels.size(), f);
+    fclose(f);
+}
+#endif
+
 void GfxWindowBackendSDL2::SwapBuffersBegin() {
     bool nextVsyncEnabled = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_VSYNC_ENABLED, 1);
 
@@ -747,6 +821,9 @@ void GfxWindowBackendSDL2::SwapBuffersBegin() {
     }
 
     SyncFramerateWithTime();
+#if !defined(__APPLE__) && !defined(_WIN32) && !defined(__ANDROID__) && !defined(__SWITCH__)
+    SnapWindowIfAsked(mWnd);
+#endif
     SDL_GL_SwapWindow(mWnd);
 }
 

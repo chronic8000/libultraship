@@ -1,6 +1,8 @@
 #define NOMINMAX
 
 #include <math.h>
+#include <algorithm>
+#include <cmath>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1751,6 +1753,9 @@ void Interpreter::GfxSpModifyVertex(uint16_t vtx_idx, uint8_t where, uint32_t va
 }
 
 void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx, bool is_rect) {
+    if (FocusActive() && (mFocusScissorOff || (mFocusViewportOff && !is_rect))) {
+        return;
+    }
     struct LoadedVertex* v1 = &mRsp->loaded_vertices[vtx1_idx];
     struct LoadedVertex* v2 = &mRsp->loaded_vertices[vtx2_idx];
     struct LoadedVertex* v3 = &mRsp->loaded_vertices[vtx3_idx];
@@ -2295,6 +2300,49 @@ void Interpreter::AdjustVIewportOrScissor(XYWidthHeight* area) {
     }
 }
 
+void Interpreter::SetFocusRegion(bool enabled, float x, float y, float width, float height) {
+    if (width < 8.0f || height < 8.0f) {
+        enabled = false;
+    }
+    mFocusEnabled = enabled;
+    mFocusX = x;
+    mFocusY = y;
+    mFocusW = width;
+    mFocusH = height;
+    if (!enabled) {
+        mFocusViewportOff = false;
+        mFocusScissorOff = false;
+    }
+}
+
+// Maps a native-space area (x, bottom edge y, width, height; y grows downwards) from the focus region onto the whole
+// native screen. Returns false when none of it stays on screen. With clamp, the result is cut to the screen.
+bool Interpreter::FocusArea(XYWidthHeight* area, bool clamp) const {
+    float sx = (float)mNativeDimensions.width / mFocusW;
+    float sy = (float)mNativeDimensions.height / mFocusH;
+    float left = ((float)area->x - mFocusX) * sx;
+    float bottom = ((float)area->y - mFocusY) * sy;
+    float width = (float)area->width * sx;
+    float height = (float)area->height * sy;
+    float top = bottom - height;
+    float right = left + width;
+    if (right <= 0.0f || left >= (float)mNativeDimensions.width || bottom <= 0.0f ||
+        top >= (float)mNativeDimensions.height) {
+        return false;
+    }
+    if (clamp) {
+        left = std::max(left, 0.0f);
+        top = std::max(top, 0.0f);
+        right = std::min(right, (float)mNativeDimensions.width);
+        bottom = std::min(bottom, (float)mNativeDimensions.height);
+    }
+    area->x = (int16_t)std::lround(left);
+    area->y = (int16_t)std::lround(bottom);
+    area->width = (uint32_t)std::lround(right - left);
+    area->height = (uint32_t)std::lround(bottom - top);
+    return true;
+}
+
 void Interpreter::CalcAndSetViewport(const F3DVp_t* viewport) {
     // 2 bits fraction
     float width = 2.0f * viewport->vscale[0] / 4.0f;
@@ -2307,6 +2355,11 @@ void Interpreter::CalcAndSetViewport(const F3DVp_t* viewport) {
     mRdp->viewport.width = width;
     mRdp->viewport.height = height;
 
+    if (FocusActive()) {
+        mFocusViewportOff = !FocusArea(&mRdp->viewport, false);
+    } else {
+        mFocusViewportOff = false;
+    }
     AdjustVIewportOrScissor(&mRdp->viewport);
 
     mRdp->viewport_or_scissor_changed = true;
@@ -2425,6 +2478,11 @@ void Interpreter::GfxDpSetScissor(uint32_t mode, uint32_t ulx, uint32_t uly, uin
     mRdp->scissor.width = width;
     mRdp->scissor.height = height;
 
+    if (FocusActive()) {
+        mFocusScissorOff = !FocusArea(&mRdp->scissor, true);
+    } else {
+        mFocusScissorOff = false;
+    }
     AdjustVIewportOrScissor(&mRdp->scissor);
 
     mRdp->viewport_or_scissor_changed = true;
@@ -2801,6 +2859,38 @@ void Interpreter::GfxDrawRectangle(int32_t ulx, int32_t uly, int32_t lrx, int32_
     float lrxf = lrx;
     float lryf = lry;
 
+    if (FocusActive()) {
+        // Region-sized rectangles (sky, fades, backgrounds) stretch with the region; smaller ones (HUD glyphs,
+        // icons) move with it but keep their size and shape.
+        float sx = (float)mNativeDimensions.width / mFocusW;
+        float sy = (float)mNativeDimensions.height / mFocusH;
+        float x0 = ulxf / 4.0f, y0 = ulyf / 4.0f, x1 = lrxf / 4.0f, y1 = lryf / 4.0f;
+        float w = x1 - x0, h = y1 - y0;
+        if (w >= mFocusW * 0.9f || h >= mFocusH * 0.9f) {
+            x0 = (x0 - mFocusX) * sx;
+            x1 = (x1 - mFocusX) * sx;
+            y0 = (y0 - mFocusY) * sy;
+            y1 = (y1 - mFocusY) * sy;
+        } else {
+            float s = std::min(sx, sy);
+            float cx = ((x0 + x1) * 0.5f - mFocusX) * sx;
+            float cy = ((y0 + y1) * 0.5f - mFocusY) * sy;
+            x0 = cx - w * 0.5f * s;
+            x1 = cx + w * 0.5f * s;
+            y0 = cy - h * 0.5f * s;
+            y1 = cy + h * 0.5f * s;
+        }
+        if (y1 <= 0.0f || y0 >= (float)mNativeDimensions.height || x1 <= -(float)mNativeDimensions.width ||
+            x0 >= 2.0f * (float)mNativeDimensions.width) {
+            mRdp->other_mode_h = saved_other_mode_h;
+            return;
+        }
+        ulxf = x0 * 4.0f;
+        ulyf = y0 * 4.0f;
+        lrxf = x1 * 4.0f;
+        lryf = y1 * 4.0f;
+    }
+
     ulxf = ulxf / (4.0f * HALF_SCREEN_WIDTH(mActiveFrameBuffer)) - 1.0f;
     ulyf = -(ulyf / (4.0f * HALF_SCREEN_HEIGHT(mActiveFrameBuffer))) + 1.0f;
     lrxf = lrxf / (4.0f * HALF_SCREEN_WIDTH(mActiveFrameBuffer)) - 1.0f;
@@ -3004,6 +3094,9 @@ void Interpreter::GfxDpFillRectangle(int32_t ulx, int32_t uly, int32_t lrx, int3
         area.y = (int16_t)y;
         area.width = (uint32_t)w;
         area.height = (uint32_t)h;
+        if (FocusActive() && !FocusArea(&area, true)) {
+            return;
+        }
         AdjustVIewportOrScissor(&area);
 
         mRapi->ClearDepthRegion(area.x, area.y, area.width, area.height);

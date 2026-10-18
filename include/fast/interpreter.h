@@ -410,6 +410,9 @@ class Interpreter {
     void UnregisterFbTexture(const void* cpuAddr);
 
     void SetNativeDimensions(float width, float height);
+    // Online play: show one split-screen region (native coordinates, top-left origin) stretched over the whole
+    // game window. Draws that land wholly outside it are dropped; small rectangles (HUD glyphs) keep their aspect.
+    void SetFocusRegion(bool enabled, float x, float y, float width, float height);
     void SetResolutionMultiplier(float multiplier);
     void SetMsaaLevel(uint32_t level);
     void GetCurDimensions(uint32_t* width, uint32_t* height);
@@ -529,6 +532,14 @@ class Interpreter {
 
     bool mFbActive{};
     bool mRendersToFb{}; // game_renders_to_framebuffer;
+    bool mFocusEnabled = false;
+    float mFocusX = 0.0f, mFocusY = 0.0f, mFocusW = 0.0f, mFocusH = 0.0f;
+    bool mFocusViewportOff = false;
+    bool mFocusScissorOff = false;
+    bool FocusActive() const {
+        return mFocusEnabled && !mFbActive;
+    }
+    bool FocusArea(XYWidthHeight* area, bool clamp) const;
     std::map<int, FBInfo>::iterator mActiveFrameBuffer;
     std::map<int, FBInfo> mFrameBuffers;
 

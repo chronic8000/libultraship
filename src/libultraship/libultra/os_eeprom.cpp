@@ -2,6 +2,11 @@
 
 extern "C" {
 
+// Online play keeps the save in memory so every machine reads the same bytes; writes reach default.sav only when
+// gNetplayEepromWriteThrough is set (the host's own save).
+uint8_t* gNetplayEepromOverride = nullptr;
+bool gNetplayEepromWriteThrough = false;
+
 int32_t osEepromProbe(OSMesgQueue* mq) {
     return EEPROM_TYPE_4K;
 }
@@ -9,6 +14,11 @@ int32_t osEepromProbe(OSMesgQueue* mq) {
 int32_t osEepromLongRead(OSMesgQueue* mq, uint8_t address, uint8_t* buffer, int32_t length) {
     u8 content[512];
     s32 ret = -1;
+
+    if (gNetplayEepromOverride != nullptr) {
+        memcpy(buffer, gNetplayEepromOverride + address * 8, length);
+        return 0;
+    }
 
     const std::string save_file = Ship::Context::GetPathRelativeToAppDirectory("default.sav");
     FILE* fp = fopen(save_file.c_str(), "rb");
@@ -30,7 +40,13 @@ int32_t osEepromRead(OSMesgQueue* mq, u8 address, u8* buffer) {
 
 int32_t osEepromLongWrite(OSMesgQueue* mq, uint8_t address, uint8_t* buffer, int32_t length) {
     u8 content[512] = { 0 };
-    if (address != 0 || length != 512) {
+    if (gNetplayEepromOverride != nullptr) {
+        memcpy(gNetplayEepromOverride + address * 8, buffer, length);
+        if (!gNetplayEepromWriteThrough) {
+            return 0;
+        }
+        memcpy(content, gNetplayEepromOverride, 512);
+    } else if (address != 0 || length != 512) {
         osEepromLongRead(mq, 0, content, 512);
     }
     memcpy(content + address * 8, buffer, length);
