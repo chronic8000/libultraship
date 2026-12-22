@@ -5124,9 +5124,13 @@ void Interpreter::StartFrame() {
 
     mPrvDimensions = mCurDimensions;
     mPrevNativeDimensions = mNativeDimensions;
-    if (!ViewportMatchesRendererResolution() || mMsaaLevel > 1) {
+    // Drawing the game straight into the DXGI flip-model back buffer crops the frame
+    // after a resize and punches black holes through the Esc menu. Composite from an
+    // offscreen buffer instead, which is already the path used for MSAA and scaling.
+    const bool forceOffscreen = strcmp(mRapi->GetName(), "DirectX 11") == 0;
+    if (!ViewportMatchesRendererResolution() || mMsaaLevel > 1 || forceOffscreen) {
         mRendersToFb = true;
-        if (!ViewportMatchesRendererResolution()) {
+        if (!ViewportMatchesRendererResolution() || (forceOffscreen && mMsaaLevel <= 1)) {
             mRapi->UpdateFramebufferParameters(mGameFb, mCurDimensions.width, mCurDimensions.height, mMsaaLevel, true,
                                                true, true, true);
         } else {

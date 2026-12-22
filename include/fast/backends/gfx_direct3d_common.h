@@ -173,6 +173,7 @@ class GfxRenderingAPIDX11 final : public GfxRenderingAPI {
     struct ShaderProgramD3D11* mShaderProgram;
 
     int32_t mRenderTargetHeight;
+    int32_t mRenderTargetWidth = 0;
     int mCurrentFramebuffer;
     FilteringMode mCurrentFilterMode = FILTER_NONE;
 

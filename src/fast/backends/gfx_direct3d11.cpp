@@ -643,12 +643,35 @@ void GfxRenderingAPIDX11::SetZmodeDecal(bool zmode_decal) {
 
 void GfxRenderingAPIDX11::SetViewport(int x, int y, int width, int height) {
     D3D11_VIEWPORT viewport;
-    viewport.TopLeftX = x;
-    viewport.TopLeftY = mRenderTargetHeight - y - height;
-    viewport.Width = width;
-    viewport.Height = height;
+    viewport.TopLeftX = (FLOAT)x;
+    viewport.TopLeftY = (FLOAT)(mRenderTargetHeight - y - height);
+    viewport.Width = (FLOAT)width;
+    viewport.Height = (FLOAT)height;
     viewport.MinDepth = 0.0f;
     viewport.MaxDepth = 1.0f;
+
+    // A resize can reach ImGui one frame before the swap chain. Keep the viewport
+    // inside the current target so D3D does not drop the draws that follow.
+    if (viewport.TopLeftX < 0.0f) {
+        viewport.Width += viewport.TopLeftX;
+        viewport.TopLeftX = 0.0f;
+    }
+    if (viewport.TopLeftY < 0.0f) {
+        viewport.Height += viewport.TopLeftY;
+        viewport.TopLeftY = 0.0f;
+    }
+    if (mRenderTargetWidth > 0 && viewport.TopLeftX + viewport.Width > (FLOAT)mRenderTargetWidth) {
+        viewport.Width = (FLOAT)mRenderTargetWidth - viewport.TopLeftX;
+    }
+    if (mRenderTargetHeight > 0 && viewport.TopLeftY + viewport.Height > (FLOAT)mRenderTargetHeight) {
+        viewport.Height = (FLOAT)mRenderTargetHeight - viewport.TopLeftY;
+    }
+    if (viewport.Width < 1.0f) {
+        viewport.Width = 1.0f;
+    }
+    if (viewport.Height < 1.0f) {
+        viewport.Height = 1.0f;
+    }
 
     mContext->RSSetViewports(1, &viewport);
 }
@@ -659,6 +682,25 @@ void GfxRenderingAPIDX11::SetScissor(int x, int y, int width, int height) {
     rect.top = mRenderTargetHeight - y - height;
     rect.right = x + width;
     rect.bottom = mRenderTargetHeight - y;
+
+    if (rect.left < 0) {
+        rect.left = 0;
+    }
+    if (rect.top < 0) {
+        rect.top = 0;
+    }
+    if (mRenderTargetWidth > 0 && rect.right > mRenderTargetWidth) {
+        rect.right = mRenderTargetWidth;
+    }
+    if (mRenderTargetHeight > 0 && rect.bottom > mRenderTargetHeight) {
+        rect.bottom = mRenderTargetHeight;
+    }
+    if (rect.right < rect.left) {
+        rect.right = rect.left;
+    }
+    if (rect.bottom < rect.top) {
+        rect.bottom = rect.top;
+    }
 
     mContext->RSSetScissorRects(1, &rect);
 }
@@ -899,6 +941,7 @@ void GfxRenderingAPIDX11::UpdateFramebufferParameters(int fb_id, uint32_t width,
             IDXGISwapChain1* swap_chain = mWindowBackend->GetSwapChain();
             ThrowIfFailed(swap_chain->GetDesc1(&desc1));
             if (desc1.Width != width || desc1.Height != height) {
+                mContext->OMSetRenderTargets(0, nullptr, nullptr);
                 fb.render_target_view.Reset();
                 tex.texture.Reset();
                 ThrowIfFailed(swap_chain->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, desc1.Flags));
@@ -932,6 +975,19 @@ void GfxRenderingAPIDX11::UpdateFramebufferParameters(int fb_id, uint32_t width,
 
 void GfxRenderingAPIDX11::StartDrawToFramebuffer(int fb_id, float noise_scale) {
     FramebufferDX11& fb = mFrameBuffers[fb_id];
+    // Flip-model swap chains rotate buffers on Present. Drawing through a cached
+    // back-buffer view leaves the next frame on a buffer that was never cleared.
+    if (fb_id == 0) {
+        mContext->OMSetRenderTargets(0, nullptr, nullptr);
+        fb.render_target_view.Reset();
+        mTextures[fb.texture_id].texture.Reset();
+        IDXGISwapChain1* swap_chain = mWindowBackend->GetSwapChain();
+        ThrowIfFailed(swap_chain->GetBuffer(
+            0, __uuidof(ID3D11Texture2D), (LPVOID*)mTextures[fb.texture_id].texture.ReleaseAndGetAddressOf()));
+        ThrowIfFailed(mDevice->CreateRenderTargetView(mTextures[fb.texture_id].texture.Get(), nullptr,
+                                                      fb.render_target_view.ReleaseAndGetAddressOf()));
+    }
+    mRenderTargetWidth = (int32_t)mTextures[fb.texture_id].width;
     mRenderTargetHeight = mTextures[fb.texture_id].height;
 
     mContext->OMSetRenderTargets(1, fb.render_target_view.GetAddressOf(),
