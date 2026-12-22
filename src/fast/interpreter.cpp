@@ -5180,6 +5180,9 @@ void Interpreter::RunGuiOnly() {
             } else {
                 mRapi->ResolveMSAAColorBuffer(0, mGameFb);
             }
+        } else if (ViewportMatchesRendererResolution() && strcmp(mRapi->GetName(), "DirectX 11") == 0) {
+            mRapi->CopyFramebuffer(0, mGameFb, 0, 0, mCurDimensions.width, mCurDimensions.height, 0, 0,
+                                   mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height);
         } else {
             mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
         }
@@ -5245,6 +5248,9 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
             } else {
                 mRapi->ResolveMSAAColorBuffer(0, mGameFb);
             }
+        } else if (ViewportMatchesRendererResolution() && strcmp(mRapi->GetName(), "DirectX 11") == 0) {
+            mRapi->CopyFramebuffer(0, mGameFb, 0, 0, mCurDimensions.width, mCurDimensions.height, 0, 0,
+                                   mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height);
         } else {
             mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
         }

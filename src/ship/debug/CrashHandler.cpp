@@ -293,12 +293,27 @@ void CrashHandler::PrintRegisters(CONTEXT* ctx) {
 
     sprintf_s(regBuff, std::size(regBuff), "    EIP: 0x%08lX", ctx->Eip);
     AppendLine(regBuff);
+#elif defined(_M_ARM64)
+    for (int i = 0; i < 29; i++) {
+        sprintf_s(regBuff, std::size(regBuff), "    X%-2d: 0x%016llX", i, ctx->X[i]);
+        AppendLine(regBuff);
+    }
+
+    sprintf_s(regBuff, std::size(regBuff), "    FP:  0x%016llX", ctx->Fp);
+    AppendLine(regBuff);
+
+    sprintf_s(regBuff, std::size(regBuff), "    LR:  0x%016llX", ctx->Lr);
+    AppendLine(regBuff);
+
+    sprintf_s(regBuff, std::size(regBuff), "    SP:  0x%016llX", ctx->Sp);
+    AppendLine(regBuff);
+
+    sprintf_s(regBuff, std::size(regBuff), "    PC:  0x%016llX", ctx->Pc);
+    AppendLine(regBuff);
 #endif
 }
 
 void CrashHandler::PrintStack(CONTEXT* ctx) {
-// Some crash hander features are not supported on ARM64
-#ifndef _M_ARM64
     BOOL result;
     HANDLE process;
     HANDLE thread;
@@ -310,6 +325,15 @@ void CrashHandler::PrintStack(CONTEXT* ctx) {
 #if defined(_M_AMD64)
     STACKFRAME64 stack;
     memset(&stack, 0, sizeof(STACKFRAME64));
+#elif defined(_M_ARM64)
+    STACKFRAME64 stack;
+    memset(&stack, 0, sizeof(STACKFRAME64));
+    stack.AddrPC.Offset = ctx->Pc;
+    stack.AddrPC.Mode = AddrModeFlat;
+    stack.AddrStack.Offset = ctx->Sp;
+    stack.AddrStack.Mode = AddrModeFlat;
+    stack.AddrFrame.Offset = ctx->Fp;
+    stack.AddrFrame.Mode = AddrModeFlat;
 #elif defined(WINDOWS_32_BIT)
     STACKFRAME stack;
     memset(&stack, 0, sizeof(STACKFRAME));
@@ -340,6 +364,8 @@ void CrashHandler::PrintStack(CONTEXT* ctx) {
     constexpr DWORD machineType =
 #if defined(_M_AMD64)
         IMAGE_FILE_MACHINE_AMD64;
+#elif defined(_M_ARM64)
+        IMAGE_FILE_MACHINE_ARM64;
 #elif defined(WINDOWS_32_BIT)
         IMAGE_FILE_MACHINE_I386;
 #endif
@@ -356,7 +382,7 @@ void CrashHandler::PrintStack(CONTEXT* ctx) {
         symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
         symbol->MaxNameLen = MAX_SYM_NAME;
         SymFromAddr(process, (ULONG64)stack.AddrPC.Offset, &displacement, symbol);
-#if defined(_M_AMD64)
+#if defined(_M_AMD64) || defined(_M_ARM64)
         IMAGEHLP_LINE64 line;
         line.SizeOfStruct = sizeof(IMAGEHLP_LINE64);
 #elif defined(WINDOWS_32_BIT)
@@ -392,7 +418,6 @@ void CrashHandler::PrintStack(CONTEXT* ctx) {
     PrintCommon();
     Context::GetRawInstance()->GetLogger()->flush();
     spdlog::shutdown();
-#endif
 }
 
 extern "C" LONG WINAPI seh_filter(PEXCEPTION_POINTERS ex) {
@@ -402,6 +427,14 @@ extern "C" LONG WINAPI seh_filter(PEXCEPTION_POINTERS ex) {
     snprintf(exceptionString, std::size(exceptionString), "0x%x", ex->ExceptionRecord->ExceptionCode);
 
     WRITE_VAR_LINE(crashHandler, "Exception: ", exceptionString);
+    if (ex->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        ex->ExceptionRecord->NumberParameters >= 2) {
+        char accessString[64];
+        snprintf(accessString, std::size(accessString), "%s 0x%016llX",
+                 ex->ExceptionRecord->ExceptionInformation[0] == 1 ? "write to" : "read from",
+                 (unsigned long long)ex->ExceptionRecord->ExceptionInformation[1]);
+        WRITE_VAR_LINE(crashHandler, "Access violation: ", accessString);
+    }
     crashHandler->PrintStack(ex->ContextRecord);
     MessageBoxA(nullptr,
                 (Context::GetRawInstance()->GetName() +
