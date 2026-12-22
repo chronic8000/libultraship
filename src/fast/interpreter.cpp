@@ -5139,8 +5139,10 @@ void Interpreter::StartFrame() {
             mRapi->UpdateFramebufferParameters(mGameFb, mGfxCurrentWindowDimensions.width,
                                                mGfxCurrentWindowDimensions.height, mMsaaLevel, false, true, true, true);
         }
-        if (mMsaaLevel > 1 && !ViewportMatchesRendererResolution()) {
-            mRapi->UpdateFramebufferParameters(mGameFbMsaaResolved, mCurDimensions.width, mCurDimensions.height, 1,
+        if (mMsaaLevel > 1 && (!ViewportMatchesRendererResolution() || forceOffscreen)) {
+            uint32_t resW = ViewportMatchesRendererResolution() ? mGfxCurrentWindowDimensions.width : mCurDimensions.width;
+            uint32_t resH = ViewportMatchesRendererResolution() ? mGfxCurrentWindowDimensions.height : mCurDimensions.height;
+            mRapi->UpdateFramebufferParameters(mGameFbMsaaResolved, resW, resH, 1,
                                                false, false, false, false);
         }
     } else {
@@ -5170,21 +5172,34 @@ void Interpreter::RunGuiOnly() {
     Flush();
     mGfxFrameBuffer = 0;
 
+    mDx11CompositeFb = -1;
     if (mRendersToFb) {
-        mRapi->StartDrawToFramebuffer(0, 1);
-        mRapi->ClearFramebuffer(true, true);
-        if (mMsaaLevel > 1) {
-            if (!ViewportMatchesRendererResolution()) {
+        const bool dx11OffscreenComposite =
+            ViewportMatchesRendererResolution() && strcmp(mRapi->GetName(), "DirectX 11") == 0;
+        if (dx11OffscreenComposite) {
+            // Render ImGui onto the offscreen framebuffer and copy to fb 0 right before Present()
+            // to avoid Adreno D3D11 flip-model back-buffer tile corruption on menus/tooltips.
+            if (mMsaaLevel > 1) {
                 mRapi->ResolveMSAAColorBuffer(mGameFbMsaaResolved, mGameFb);
-                mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFbMsaaResolved);
+                mRapi->StartDrawToFramebuffer(mGameFbMsaaResolved, 1);
+                mDx11CompositeFb = mGameFbMsaaResolved;
             } else {
-                mRapi->ResolveMSAAColorBuffer(0, mGameFb);
+                mRapi->StartDrawToFramebuffer(mGameFb, 1);
+                mDx11CompositeFb = mGameFb;
             }
-        } else if (ViewportMatchesRendererResolution() && strcmp(mRapi->GetName(), "DirectX 11") == 0) {
-            mRapi->CopyFramebuffer(0, mGameFb, 0, 0, mCurDimensions.width, mCurDimensions.height, 0, 0,
-                                   mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height);
         } else {
-            mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
+            mRapi->StartDrawToFramebuffer(0, 1);
+            mRapi->ClearFramebuffer(true, true);
+            if (mMsaaLevel > 1) {
+                if (!ViewportMatchesRendererResolution()) {
+                    mRapi->ResolveMSAAColorBuffer(mGameFbMsaaResolved, mGameFb);
+                    mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFbMsaaResolved);
+                } else {
+                    mRapi->ResolveMSAAColorBuffer(0, mGameFb);
+                }
+            } else {
+                mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
+            }
         }
     } else if (mFbActive) {
         // Failsafe reset to main framebuffer to prevent softlocking the renderer
@@ -5238,21 +5253,34 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
     mGfxFrameBuffer = 0;
     currentDir = std::stack<std::string>();
 
+    mDx11CompositeFb = -1;
     if (mRendersToFb) {
-        mRapi->StartDrawToFramebuffer(0, 1);
-        mRapi->ClearFramebuffer(true, true);
-        if (mMsaaLevel > 1) {
-            if (!ViewportMatchesRendererResolution()) {
+        const bool dx11OffscreenComposite =
+            ViewportMatchesRendererResolution() && strcmp(mRapi->GetName(), "DirectX 11") == 0;
+        if (dx11OffscreenComposite) {
+            // Render ImGui onto the offscreen framebuffer and copy to fb 0 right before Present()
+            // to avoid Adreno D3D11 flip-model back-buffer tile corruption on menus/tooltips.
+            if (mMsaaLevel > 1) {
                 mRapi->ResolveMSAAColorBuffer(mGameFbMsaaResolved, mGameFb);
-                mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFbMsaaResolved);
+                mRapi->StartDrawToFramebuffer(mGameFbMsaaResolved, 1);
+                mDx11CompositeFb = mGameFbMsaaResolved;
             } else {
-                mRapi->ResolveMSAAColorBuffer(0, mGameFb);
+                mRapi->StartDrawToFramebuffer(mGameFb, 1);
+                mDx11CompositeFb = mGameFb;
             }
-        } else if (ViewportMatchesRendererResolution() && strcmp(mRapi->GetName(), "DirectX 11") == 0) {
-            mRapi->CopyFramebuffer(0, mGameFb, 0, 0, mCurDimensions.width, mCurDimensions.height, 0, 0,
-                                   mGfxCurrentWindowDimensions.width, mGfxCurrentWindowDimensions.height);
         } else {
-            mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
+            mRapi->StartDrawToFramebuffer(0, 1);
+            mRapi->ClearFramebuffer(true, true);
+            if (mMsaaLevel > 1) {
+                if (!ViewportMatchesRendererResolution()) {
+                    mRapi->ResolveMSAAColorBuffer(mGameFbMsaaResolved, mGameFb);
+                    mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFbMsaaResolved);
+                } else {
+                    mRapi->ResolveMSAAColorBuffer(0, mGameFb);
+                }
+            } else {
+                mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
+            }
         }
     } else if (mFbActive) {
         // Failsafe reset to main framebuffer to prevent softlocking the renderer
@@ -5264,6 +5292,13 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
 }
 
 void Interpreter::EndFrame() {
+    if (mDx11CompositeFb >= 0) {
+        mRapi->StartDrawToFramebuffer(0, 1);
+        mRapi->CopyFramebuffer(0, mDx11CompositeFb, 0, 0, mGfxCurrentWindowDimensions.width,
+                               mGfxCurrentWindowDimensions.height, 0, 0, mGfxCurrentWindowDimensions.width,
+                               mGfxCurrentWindowDimensions.height);
+        mDx11CompositeFb = -1;
+    }
     mRapi->EndFrame();
     mWapi->SwapBuffersBegin();
     mRapi->FinishRender();
